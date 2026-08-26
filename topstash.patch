@@ -1,0 +1,169 @@
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipMotionHelper.java b/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipMotionHelper.java
+index 1751417c47d7..66c7563e8e50 100644
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipMotionHelper.java
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipMotionHelper.java
+@@ -21,9 +21,8 @@ import static androidx.dynamicanimation.animation.SpringForce.DAMPING_RATIO_NO_B
+ import static androidx.dynamicanimation.animation.SpringForce.STIFFNESS_LOW;
+ import static androidx.dynamicanimation.animation.SpringForce.STIFFNESS_MEDIUM;
+ 
+-import static com.android.wm.shell.common.pip.PipBoundsState.STASH_TYPE_LEFT;
+ import static com.android.wm.shell.common.pip.PipBoundsState.STASH_TYPE_NONE;
+-import static com.android.wm.shell.common.pip.PipBoundsState.STASH_TYPE_RIGHT;
++import static com.android.wm.shell.common.pip.PipBoundsState.STASH_TYPE_TOP;
+ import static com.android.wm.shell.pip2.phone.PipMenuView.ANIM_TYPE_DISMISS;
+ import static com.android.wm.shell.pip2.phone.PipMenuView.ANIM_TYPE_NONE;
+ import static com.android.wm.shell.pip2.phone.PipTransition.ANIMATING_BOUNDS_CHANGE_DURATION;
+@@ -35,6 +34,7 @@ import android.graphics.PointF;
+ import android.graphics.Rect;
+ import android.os.Bundle;
+ import android.os.Debug;
++import android.util.TypedValue;
+ import android.view.SurfaceControl;
+ 
+ import com.android.internal.protolog.ProtoLog;
+@@ -75,6 +75,23 @@ public class PipMotionHelper implements PipAppOpsListener.Callback,
+     private static final int SHRINK_STACK_FROM_MENU_DURATION = 250;
+     private static final int EXPAND_STACK_TO_MENU_DURATION = 250;
+     private static final int UNSTASH_DURATION = 250;
++
++    /**
++     * Fixed x-origin (real device pixels, this display's native resolution) for the top-pinned
++     * stash slot, next to SysUI's dynamic-bar pill. Not derived from {@link
++     * android.view.DisplayCutout} — this ROM's "Hide Display Cutout" dev setting zeroes the
++     * real cutout geometry at the framework level (confirmed live via
++     * {@code dumpsys window displays}: {@code mDisplayCutout} reports an all-zero Rect), so
++     * there is no live source to derive this from. Read directly off a device screenshot per
++     * user direction instead — re-measure if the pill's own layout changes.
++     */
++    private static final int STASH_TOP_X_PX = 348;
++
++    /** Stash slot height = 2x the SysUI dynamic-bar pill's own collapsed height (ChipHeight =
++     * 24dp in AxDynamicBarChip.kt). Width is deliberately NOT fixed — it's derived from the
++     * PiP content's own aspect ratio at this height, so it stays small regardless of source
++     * video shape and never needs to know where the (hidden) cutout actually is. */
++    private static final int STASH_TOP_HEIGHT_DP = 48;
+     private static final int LEAVE_PIP_DURATION = 300;
+     private static final int SHIFT_DURATION = 300;
+ 
+@@ -557,25 +574,29 @@ public class PipMotionHelper implements PipAppOpsListener.Callback,
+     }
+ 
+     /**
+-     * Animates the PiP to the stashed state, choosing the closest edge.
++     * Animates the PiP to the stashed state — pinned to the top edge next to the SysUI
++     * dynamic-bar pill. Side (left/right) edge stashing is retired; every stash now resolves
++     * here instead, regardless of which edge a drag gesture was headed toward. See {@link
++     * #STASH_TOP_X_PX}/{@link #STASH_TOP_HEIGHT_DP} for why the position is a fixed constant
++     * rather than derived from display cutout geometry.
+      */
+     void animateToStashedClosestEdge() {
+-        Rect tmpBounds = new Rect();
+-        final Rect insetBounds = mPipBoundsState.getDisplayLayout().stableInsets();
+-        final int stashType =
+-                mPipBoundsState.getBounds().left == mPipBoundsState.getMovementBounds().left
+-                ? STASH_TYPE_LEFT : STASH_TYPE_RIGHT;
+-        final float leftEdge = stashType == STASH_TYPE_LEFT
+-                ? mPipBoundsState.getStashOffset()
+-                - mPipBoundsState.getBounds().width() + insetBounds.left
+-                : mPipBoundsState.getDisplayBounds().right
+-                        - mPipBoundsState.getStashOffset() - insetBounds.right;
+-        tmpBounds.set((int) leftEdge,
+-                mPipBoundsState.getBounds().top,
+-                (int) (leftEdge + mPipBoundsState.getBounds().width()),
+-                mPipBoundsState.getBounds().bottom);
++        final int stashHeightPx = (int) TypedValue.applyDimension(
++                TypedValue.COMPLEX_UNIT_DIP, STASH_TOP_HEIGHT_DP,
++                mContext.getResources().getDisplayMetrics());
++        float aspectRatio = mPipBoundsState.getAspectRatio();
++        if (aspectRatio <= 0f) {
++            aspectRatio = 16f / 9f;
++        }
++        final int stashWidthPx = Math.round(stashHeightPx * aspectRatio);
++
++        final Rect tmpBounds = new Rect(
++                STASH_TOP_X_PX,
++                0,
++                STASH_TOP_X_PX + stashWidthPx,
++                stashHeightPx);
+         resizeAndAnimatePipUnchecked(tmpBounds, UNSTASH_DURATION);
+-        mPipBoundsState.setStashed(stashType);
++        mPipBoundsState.setStashed(STASH_TYPE_TOP);
+     }
+ 
+     /**
+@@ -895,21 +916,24 @@ public class PipMotionHelper implements PipAppOpsListener.Callback,
+         mDismissalPending = false;
+     }
+ 
++    /**
++     * Repurposed trigger: this used to auto-stash PiP to whichever left/right screen edge a
++     * drag ended off-screen toward, at the drag's own resting position. Side-edge stashing
++     * itself is retired (no more left/right slot), but the *trigger condition* — a drag/fling
++     * ending with PiP hanging off either edge — still fires the same as before; it's just
++     * redirected to always animate into the fixed top slot via
++     * {@link #animateToStashedClosestEdge()} instead of setting a left/right state in place.
++     */
+     private void stashEndActionIfNeeded() {
+         boolean isStashing = mPipBoundsState.getBounds().right > mPipBoundsState
+                 .getDisplayBounds().width() || mPipBoundsState.getBounds().left < 0;
+         if (!isStashing) {
+             return;
+         }
+-
+-        if (mPipBoundsState.getBounds().left < 0
+-                && mPipBoundsState.getStashedState() != STASH_TYPE_LEFT) {
+-            mPipBoundsState.setStashed(STASH_TYPE_LEFT);
+-            mPipUiEventLogger.log(PipUiEventLogger.PipUiEventEnum.PICTURE_IN_PICTURE_STASH_LEFT);
+-        } else if (mPipBoundsState.getBounds().left >= 0
+-                && mPipBoundsState.getStashedState() != STASH_TYPE_RIGHT) {
+-            mPipBoundsState.setStashed(STASH_TYPE_RIGHT);
+-            mPipUiEventLogger.log(PipUiEventLogger.PipUiEventEnum.PICTURE_IN_PICTURE_STASH_RIGHT);
++        if (mPipBoundsState.getStashedState() != STASH_TYPE_TOP) {
++            // Not logging a PICTURE_IN_PICTURE_STASH_LEFT/RIGHT UI event here — neither is
++            // accurate anymore and there's no STASH_TOP entry in PipUiEventLogger yet.
++            animateToStashedClosestEdge();
+         }
+         mMenuController.hideMenu();
+     }
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipTouchHandler.java b/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipTouchHandler.java
+index f4bc912063f6..7f3871745e79 100644
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipTouchHandler.java
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/pip2/phone/PipTouchHandler.java
+@@ -780,17 +780,28 @@ public class PipTouchHandler implements PipTransitionState.PipTransitionStateCha
+         mSavedSnapFraction = -1f;
+     }
+ 
++    /**
++     * Tapping the top-pinned stash slot expands to fill the width truly edge-to-edge, top
++     * edge flush with the absolute top of the screen (y=0) — same starting position as the
++     * status bar itself, so the PiP sits tucked underneath it in z-order rather than pushed
++     * down below where the bar ends. Deliberately does NOT use {@link
++     * PipBoundsAlgorithm#getInsetBounds}: that Rect is "screen edge minus PiP's own 16dp
++     * safety margin" ({@code config_defaultPictureInPictureScreenEdgeInsets}, WindowManager
++     * Shell's res/values/config.xml — confirmed the source of the visible left/right gap in
++     * the first live test), not "screen edge." Height derived from the PiP content's own
++     * aspect ratio at full width. Still a plain floating overlay, no insets pushed below.
++     */
+     private void animateToUnStashedState() {
+-        final Rect pipBounds = mPipBoundsState.getBounds();
+-        final boolean onLeftEdge = pipBounds.left < mPipBoundsState.getDisplayBounds().left;
+-        final Rect unStashedBounds = new Rect(0, pipBounds.top, 0, pipBounds.bottom);
++        final Rect displayBounds = mPipBoundsState.getDisplayBounds();
++        float aspectRatio = mPipBoundsState.getAspectRatio();
++        if (aspectRatio <= 0f) {
++            aspectRatio = 16f / 9f;
++        }
+ 
+-        Rect insetBounds = new Rect();
+-        mPipBoundsAlgorithm.getInsetBounds(insetBounds);
+-        unStashedBounds.left = onLeftEdge ? insetBounds.left
+-                : insetBounds.right - pipBounds.width();
+-        unStashedBounds.right = onLeftEdge ? insetBounds.left + pipBounds.width()
+-                : insetBounds.right;
++        final int width = displayBounds.width();
++        final int height = Math.round(width / aspectRatio);
++        final int top = 0;
++        final Rect unStashedBounds = new Rect(0, top, width, top + height);
+         mMotionHelper.animateToUnStashedBounds(unStashedBounds);
+     }
+ 
