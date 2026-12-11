@@ -21,3 +21,10 @@ env var matters). Deploy as an APatch module overlaying the real
 `system_ext/priv-app/SystemUI/SystemUI.apk` path — never `adb install -r`
 or `blazer-sysapp-update`, both silently drop SystemUI's priv-app
 permission grants.
+
+## Credits & licence
+
+The two files in `src/` and the code `topstash.patch` changes are from AOSP / crDroid
+`frameworks/base` (Copyright The Android Open Source Project, Apache-2.0); their headers are kept.
+My changes are Apache-2.0 as well (see `LICENSE`). Built for a Pixel 10 Pro on crDroid 16;
+proof of concept, not maintained.
